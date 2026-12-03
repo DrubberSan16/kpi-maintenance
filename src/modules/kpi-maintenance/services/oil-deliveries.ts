@@ -15,7 +15,7 @@ import { aceiteEnGalonesSql } from './material-cost-category';
  * quedan con el asiento borrado (`is_deleted`), así que no cuentan.
  */
 export const ACEITE_ENTREGADO_SQL = `
-  SELECT mi.work_order_id, k.fecha, k.producto_id, k.bodega_id,
+  SELECT mi.work_order_id, k.fecha, k.producto_id, k.bodega_id, mi.id AS movimiento_id, k.id AS kardex_id,
     p.codigo AS material_codigo, CONCAT_WS(' - ', p.codigo, p.nombre) AS material_label,
     CONCAT_WS(' - ', b.codigo, b.nombre) AS bodega_label,
     COALESCE(k.salida_cantidad, 0) - COALESCE(k.entrada_cantidad, 0) AS galones,

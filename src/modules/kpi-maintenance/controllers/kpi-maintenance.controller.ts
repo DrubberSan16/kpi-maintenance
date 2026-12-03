@@ -1033,6 +1033,22 @@ export class KpiMaintenanceController {
   }
 
   @ApiTags('Dashboard Administracion')
+  @ApiOperation({ summary: 'Proyección de cambios de aceite por central y equipo' })
+  @ApiQuery({ name: 'desde', required: false, type: String, example: '2026-12-01' })
+  @ApiQuery({ name: 'hasta', required: false, type: String, example: '2026-12-31' })
+  @Get('dashboard-administracion/proyeccion-aceite')
+  async getOilChangeForecast(
+    @Req() req: Parameters<typeof getSucursalScopeId>[0],
+    @Query('desde') desde?: string,
+    @Query('hasta') hasta?: string,
+  ) {
+    const response = await this.dashboardAdministracion.getOilChangeForecast(
+      { desde, hasta }, getSucursalScopeId(req),
+    );
+    return this.service.omitirCostos(response, getRequestActor(req).roleName);
+  }
+
+  @ApiTags('Dashboard Administracion')
   @ApiOperation({
     summary: 'Resumen liviano del control de cebado y consumo de aceite',
   })
