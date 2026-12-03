@@ -5660,6 +5660,37 @@ describe('KpiMaintenanceService reservas de bodega', () => {
     service = createService(repos, createReservationsDataSourceMock());
   });
 
+  describe('listMaterialReservations', () => {
+    it('distingue saldo pendiente, consumo comprobado, egreso anulado y cantidad sin respaldo', async () => {
+      const productId = 'producto';
+      const warehouseId = 'bodega';
+      jest.spyOn(service as any, 'assertWarehouseVisibleForSucursal').mockResolvedValue(undefined);
+      repos.productoRepo.findOne.mockResolvedValue({ id: productId, codigo: 'RACOR' });
+      repos.bodegaRepo.findOne.mockResolvedValue({ id: warehouseId, codigo: 'BOD-002' });
+      repos.woRepo.find.mockResolvedValue([{ id: 'ot', code: 'OT-1', status_workflow: 'IN_PROGRESS' }]);
+      const base = { work_order_id: 'ot', producto_id: productId, bodega_id: warehouseId,
+        condicion_material: 'NUEVO', created_at: new Date('2026-11-10T13:00:00Z') };
+      jest.spyOn((service as any).dataSource, 'query').mockResolvedValue([
+        { ...base, id: 'consumida', estado: 'CONSUMIDO', cantidad: 0, cantidad_consumida: '2.0000' },
+        { ...base, id: 'parcial', estado: 'RESERVADO', cantidad: 3, cantidad_consumida: '0.0025' },
+        { ...base, id: 'anulada', estado: 'CONSUMIDO', cantidad: 0, cantidad_consumida: null, consumo_anulado: true },
+        { ...base, id: 'ambigua', estado: 'CONSUMIDO', cantidad: 0, cantidad_consumida: '4.0000', consumo_ambiguo: true },
+        { ...base, id: 'sin-egreso', estado: 'CONSUMIDO', cantidad: 0, cantidad_consumida: null },
+      ]);
+
+      const result = await service.listMaterialReservations(productId, warehouseId, null);
+
+      expect(result.data.total_cantidad_activa).toBe(3);
+      expect(result.data.items).toEqual([
+        expect.objectContaining({ id: 'consumida', cantidad: 0, cantidad_consumida: 2, consumo_estado: 'CONFIRMADO' }),
+        expect.objectContaining({ id: 'parcial', cantidad: 3, cantidad_consumida: 0.0025, reserva_activa: true }),
+        expect.objectContaining({ id: 'anulada', cantidad_consumida: 0, consumo_estado: 'ANULADO' }),
+        expect.objectContaining({ id: 'ambigua', cantidad_consumida: null, consumo_estado: 'SIN_RESPALDO' }),
+        expect.objectContaining({ id: 'sin-egreso', cantidad_consumida: null, consumo_estado: 'SIN_RESPALDO' }),
+      ]);
+    });
+  });
+
   describe('listWorkOrderReservations', () => {
     it('lista reservas consolidadas y aplica filtros de estado y busqueda', async () => {
       repos.reservaRepo.find.mockResolvedValue([

@@ -1,4 +1,5 @@
 import { ACEITE_ENTREGADO_SQL, addOilDeliveryCosts, splitOilCostPeriods } from './oil-deliveries';
+import { MATERIAL_RESERVATION_HISTORY_SQL } from './material-reservation-history';
 import { withWorkOrderLocation } from './work-order-location';
 import {
   BadRequestException,
@@ -31118,6 +31119,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       await entregaDetRepo.save(
         entregaDetRepo.create({
           entrega_id: entrega.id,
+          reserva_stock_id: reserva.id,
           producto_id: item.producto_id,
           bodega_id: item.bodega_id,
           cantidad: item.cantidad,
@@ -34709,14 +34711,12 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         id: normalizedBodegaId,
         is_deleted: false,
       }),
-      this.reservaRepo.find({
-        where: {
-          producto_id: normalizedProductoId,
-          bodega_id: normalizedBodegaId,
-          is_deleted: false,
-        },
-        order: { id: 'DESC' },
-      }),
+      this.dataSource.query<Array<ReservaStockEntity & {
+        created_at: Date;
+        cantidad_consumida: string | null;
+        consumo_ambiguo: boolean | null;
+        consumo_anulado: boolean | null;
+      }>>(MATERIAL_RESERVATION_HISTORY_SQL, [normalizedProductoId, normalizedBodegaId]),
     ]);
 
     const workOrderIds = [
@@ -34749,26 +34749,33 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     const equipmentMap = new Map(equipments.map((row) => [row.id, row]));
 
     const items = reservas.map((row) => {
+      const estado = String(row.estado || 'RESERVADO').trim().toUpperCase();
       const workOrder = workOrderMap.get(row.work_order_id);
       const equipment = workOrder?.equipment_id
         ? equipmentMap.get(workOrder.equipment_id)
         : null;
       const reservationActive =
-        String(row.estado || 'RESERVADO').trim().toUpperCase() === 'RESERVADO' &&
-        workOrder
+        estado === 'RESERVADO' && workOrder
           ? this.isWorkOrderReservationActive(workOrder.status_workflow)
           : false;
       const workOrderLabel = workOrder
         ? [workOrder.code, workOrder.title].filter(Boolean).join(' - ')
         : `OT ${row.work_order_id}`;
 
+      const consumoSinRespaldo = row.consumo_ambiguo ||
+        (estado === 'CONSUMIDO' && row.cantidad_consumida == null && !row.consumo_anulado);
+      const consumoAnulado = row.cantidad_consumida == null && row.consumo_anulado;
       return {
         id: row.id,
         work_order_id: row.work_order_id,
         producto_id: row.producto_id,
         bodega_id: row.bodega_id,
         cantidad: this.toNumeric(row.cantidad, 0),
-        estado: String(row.estado || 'RESERVADO').trim().toUpperCase(),
+        cantidad_consumida: consumoSinRespaldo ? null : this.toNumeric(row.cantidad_consumida, 0),
+        consumo_estado: consumoSinRespaldo ? 'SIN_RESPALDO' : consumoAnulado ? 'ANULADO' : 'CONFIRMADO',
+        condicion_material: row.condicion_material,
+        fecha_reserva: row.created_at,
+        estado,
         work_order_code: workOrder?.code ?? null,
         work_order_title: workOrder?.title ?? null,
         work_order_status: workOrder
@@ -36317,6 +36324,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
           EntregaMaterialDetEntity,
           qr.manager.create(EntregaMaterialDetEntity, {
             entrega_id: em.id,
+            reserva_stock_id: reserva.id,
             producto_id: item.producto_id,
             bodega_id: item.bodega_id,
             cantidad: item.cantidad,
