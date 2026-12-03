@@ -32,6 +32,7 @@ export const SERVICIOS_MPG_SQL = `
     SELECT COALESCE(json_agg(s ORDER BY s.cerrada_en DESC NULLS LAST), '[]'::json)
     FROM (
       SELECT
+        wo.id AS work_order_id,
         wo.code AS work_order_code,
         COALESCE(wo.hora_fin, wo.closed_at) AS cerrada_en,
         p.nombre AS plan_nombre,

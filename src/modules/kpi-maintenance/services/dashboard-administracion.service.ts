@@ -10,6 +10,12 @@ import {
 } from './horometro-proyeccion';
 import { aceiteEnGalonesSql } from './material-cost-category';
 import { ACEITE_ENTREGADO_SQL } from './oil-deliveries';
+import {
+  buildOilForecast,
+  ForecastDelivery,
+  OIL_FORECAST_DELIVERIES_SQL,
+  resolveOilForecastRange,
+} from './oil-change-forecast';
 
 /**
  * Dashboard Administración: KPI de mantenimiento.
@@ -730,8 +736,11 @@ export class DashboardAdministracionService {
    * que MTU 500 h, Cummins 350 h y Caterpillar 250 h se resuelven solas. Una
    * frecuencia por calendario (días, semanas, años) no se proyecta por horómetro.
    */
-  private async getProyeccion(equipoId: string | null) {
-    const ahora = new Date();
+  private async getProyeccion(
+    equipoId: string | null,
+    oilForecast?: { sucursalId: string | null; now: Date },
+  ) {
+    const ahora = oilForecast?.now ?? new Date();
     // Se pasan como Date, igual que se guardan los timestamp del historial, para
     // que la ventana y los tramos se lean en la misma zona horaria.
     const ventanaDesde = new Date(ahora.getTime() - 30 * 24 * 3600 * 1000);
@@ -778,6 +787,7 @@ export class DashboardAdministracionService {
         COALESCE(e.nombre, e.nombre_real) AS equipo_nombre,
         e.nombre_real AS equipo_descripcion,
         m.nombre AS marca,
+        ${oilForecast ? "l.id AS central_id, COALESCE(NULLIF(CONCAT_WS(' - ', l.codigo, l.nombre), ''), 'Sin central') AS central," : ''}
         e.horometro_actual::numeric AS horometro_actual,
         e.estado_funcionamiento,
         e.es_reserva,
@@ -791,17 +801,26 @@ export class DashboardAdministracionService {
       FROM kpi_maintenance.tb_equipo e
       LEFT JOIN kpi_inventory.tb_marca m ON m.id = e.marca_id
       LEFT JOIN ritmo r ON r.equipo_id = e.id
+      ${oilForecast ? `
+        JOIN kpi_maintenance.tb_equipo_tipo t ON t.id = e.equipo_tipo_id AND NOT COALESCE(t.is_deleted, false)
+        LEFT JOIN kpi_maintenance.tb_location l ON l.id = e.location_id AND NOT COALESCE(l.is_deleted, false)
+      ` : ''}
       WHERE COALESCE(e.is_deleted, false) = false
         AND UPPER(COALESCE(e.status, 'ACTIVE')) = 'ACTIVE'
         AND ($1::uuid IS NULL OR e.id = $1::uuid)
+        ${oilForecast ? `
+          AND ($4::uuid IS NULL OR l.sucursal_id = $4::uuid)
+          AND UPPER(COALESCE(t.nombre, '') || ' ' || COALESCE(t.codigo, '')) SIMILAR TO '%(GENERACI|GENERADOR)%'
+        ` : ''}
       ORDER BY e.codigo
       `,
-      [equipoId, ventanaDesde, ahora],
+      [equipoId, ventanaDesde, ahora, ...(oilForecast ? [oilForecast.sucursalId] : [])],
     );
 
     return filas
       .map((row: any) => {
-        const { servicios_mpg: servicios, ...datos } = row;
+        const { servicios_mpg: servicios, ...equipo } = row;
+        const datos = oilForecast ? { ...equipo, servicios_mpg: servicios } : equipo;
         const frecuencia = Number(row.frecuencia ?? 0);
         const unidad = String(row.frecuencia_unidad ?? '').trim().toUpperCase();
         // La columna guarda la lectura del último cambio; mientras el equipo
@@ -1303,6 +1322,18 @@ export class DashboardAdministracionService {
       { proyeccion, ...this.contarMantenimientos(proyeccion) },
       'Proyección por horómetro generada',
     );
+  }
+
+  async getOilChangeForecast(query: { desde?: string; hasta?: string }, sucursalId: string | null) {
+    const now = new Date();
+    const range = resolveOilForecastRange(query, now);
+    const equipment = await this.getProyeccion(null, { sucursalId, now });
+    const ids = equipment.flatMap(row => (row.servicios_mpg ?? [])
+      .map((service: { work_order_id: string }) => service.work_order_id));
+    const deliveries: ForecastDelivery[] = ids.length
+      ? await this.dataSource.query(OIL_FORECAST_DELIVERIES_SQL, [ids])
+      : [];
+    return this.wrap(buildOilForecast(equipment, deliveries, range, now), 'Proyección de aceite generada');
   }
 
   private contarMantenimientos(proyeccion: any[]) {
