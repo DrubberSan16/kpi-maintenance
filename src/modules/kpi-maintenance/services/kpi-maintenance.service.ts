@@ -445,6 +445,8 @@ type SecurityUserDirectoryItem = {
   allSucursales: boolean;
 };
 
+const RACOR_PROCEDURE_CODES = new Set(['PMP-A00033', 'PMP-A00010']);
+
 type InventoryReservationEmailItem = {
   work_order_id: string;
   work_order_code: string;
@@ -36001,11 +36003,22 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * El cebado se hace con el equipo en marcha y una OT de Proyecto no se
-   * ejecuta sobre una máquina: solo los demás tipos detienen el equipo al
-   * iniciar o reanudar la ejecución.
+   * ejecuta sobre una máquina. Las dos plantillas de cambio de filtro Racor
+   * también conservan el funcionamiento al iniciar o reanudar la OT.
    */
-  private workOrderStopsEquipment(maintenanceKind: unknown) {
-    return !['CEBADO', 'PROYECTO'].includes(this.normalizeMaintenanceKind(maintenanceKind));
+  private async workOrderStopsEquipment(manager: EntityManager, order: WorkOrderEntity) {
+    if (['CEBADO', 'PROYECTO'].includes(this.normalizeMaintenanceKind(order.maintenance_kind))) return false;
+    let procedureId = this.firstNonEmptyString(order.valor_json?.procedimiento_id);
+    if (!this.isUuidLike(procedureId) && order.plan_id) {
+      const plan = await manager.findOneBy(PlanMantenimientoEntity, { id: order.plan_id, is_deleted: false });
+      procedureId = this.extractProcedimientoIdFromPlan(plan);
+    }
+    if (!procedureId || !this.isUuidLike(procedureId)) return true;
+    const procedure = await manager.findOne(ProcedimientoPlantillaEntity, {
+      where: { id: procedureId },
+      select: { codigo: true },
+    });
+    return !RACOR_PROCEDURE_CODES.has(procedure?.codigo.trim().toUpperCase() ?? '');
   }
 
   /** Deja el equipo bloqueado en PARADO con su contador congelado; `false` si ya lo estaba. */
@@ -36119,7 +36132,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       workOrder.updated_by = actor?.username || actorName;
       // El equipo se guarda antes que la OT: el disparador que fotografía el
       // horómetro al iniciar lee así el contador ya congelado.
-      const stopped = equipment && this.workOrderStopsEquipment(workOrder.maintenance_kind)
+      const stopped = equipment && await this.workOrderStopsEquipment(manager, workOrder)
         ? await this.stopEquipmentForWorkOrder(manager, equipment, now, actorId, actorName) : false;
       await manager.save(WorkOrderEntity, workOrder);
       await manager.save(WorkOrderStatusHistoryEntity, manager.create(WorkOrderStatusHistoryEntity, {
