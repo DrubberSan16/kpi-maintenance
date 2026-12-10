@@ -1616,6 +1616,19 @@ export class ReduceConsumoDto {
   cantidad_restar: number;
 }
 
+export class UpdateConsumoDto {
+  @ApiProperty({ description: 'Cantidad solicitada', minimum: 0.000001 })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(0.000001)
+  cantidad: number;
+
+  @ApiPropertyOptional({ description: 'Observación de la solicitud' })
+  @IsOptional()
+  @IsString()
+  observacion?: string;
+}
+
 export class IssueMaterialItemDto {
   @ApiProperty({ description: 'ID del producto a descontar', format: 'uuid' })
   @IsUUID()

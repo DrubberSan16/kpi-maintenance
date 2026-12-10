@@ -80,6 +80,7 @@ import {
   AnnulWorkOrderDto,
   CreateWorkOrderDto,
   ReduceConsumoDto,
+  UpdateConsumoDto,
   UpdateEquipoTipoDto,
   UpdateComponenteDto,
   UpdateFallaCatalogoDto,
@@ -138,6 +139,10 @@ function getRequestActor(req?: any) {
           '',
       ).trim() || null,
   };
+}
+
+function getScopedRequestActor(req?: any) {
+  return { ...getRequestActor(req), sucursalId: getSucursalScopeId(req) };
 }
 
 const bodyExamples = {
@@ -2042,7 +2047,7 @@ export class KpiMaintenanceController {
     @Body() dto: SaveWorkOrderBundleDto,
     @Req() req: any,
   ) {
-    return this.service.saveWorkOrderBundle(id, dto, getRequestActor(req));
+    return this.service.saveWorkOrderBundle(id, dto, getScopedRequestActor(req));
   }
 
   @ApiTags('Work Orders')
@@ -2414,7 +2419,7 @@ export class KpiMaintenanceController {
     @Body() dto: CreateConsumoDto,
     @Req() req: any,
   ) {
-    return this.service.createConsumo(id, dto, getRequestActor(req));
+    return this.service.createConsumo(id, dto, getScopedRequestActor(req));
   }
 
   @ApiTags('Work Orders')
@@ -2441,7 +2446,19 @@ export class KpiMaintenanceController {
     @Body() dto: CreateConsumosBatchDto,
     @Req() req: any,
   ) {
-    return this.service.createConsumosBatch(id, dto, getRequestActor(req));
+    return this.service.createConsumosBatch(id, dto, getScopedRequestActor(req));
+  }
+
+  @ApiTags('Work Orders')
+  @ApiOperation({ summary: 'Editar una solicitud de consumo antes del primer egreso de la OT' })
+  @Patch('work-orders/:id/consumos/:consumoId')
+  updateConsumo(
+    @Param('id') id: string,
+    @Param('consumoId') consumoId: string,
+    @Body() dto: UpdateConsumoDto,
+    @Req() req: any,
+  ) {
+    return this.service.updateConsumo(id, consumoId, dto, getScopedRequestActor(req));
   }
 
   @ApiTags('Work Orders')
@@ -2454,7 +2471,7 @@ export class KpiMaintenanceController {
     @Param('consumoId') consumoId: string,
     @Req() req: any,
   ) {
-    return this.service.deleteConsumo(id, consumoId, getRequestActor(req));
+    return this.service.deleteConsumo(id, consumoId, getScopedRequestActor(req));
   }
 
   @ApiTags('Work Orders')
@@ -2468,7 +2485,7 @@ export class KpiMaintenanceController {
     @Body() dto: ReduceConsumoDto,
     @Req() req: any,
   ) {
-    return this.service.reduceConsumo(id, consumoId, dto, getRequestActor(req));
+    return this.service.reduceConsumo(id, consumoId, dto, getScopedRequestActor(req));
   }
   @ApiTags('Work Orders')
   @ApiOperation({ summary: 'Listar salidas de materiales de una orden de trabajo' })

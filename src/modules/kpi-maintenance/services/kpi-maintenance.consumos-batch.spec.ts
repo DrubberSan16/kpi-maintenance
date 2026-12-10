@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
 } from '@nestjs/common';
 import { KpiMaintenanceService } from './kpi-maintenance.service';
@@ -34,7 +35,10 @@ function createService(overrides: Record<string, any> = {}): ServiceUnderTest {
     findOneOrFail: jest.fn().mockResolvedValue(workOrder),
     assertWorkOrderAllowsMaterialReservation: jest.fn(),
     assertOperatorAssignedToWorkOrder: jest.fn().mockResolvedValue(undefined),
-    assertCanCloseOrVoidWorkOrder: jest.fn().mockResolvedValue(undefined),
+    assertCanEditWorkOrderConsumos: jest.fn().mockResolvedValue(undefined),
+    lockWorkOrderForConsumos: jest.fn().mockResolvedValue(workOrder),
+    hasWorkOrderMaterialIssue: jest.fn().mockResolvedValue(false),
+    assertWarehouseVisibleForSucursal: jest.fn().mockResolvedValue(undefined),
     assertWorkOrderNotBlockedByActiveAnnex: jest.fn().mockResolvedValue(undefined),
     createConsumoWithManager: jest.fn(async (_manager: unknown, _wo: unknown, item: any) => ({
       saved: { id: `consumo-${item.producto_id}`, costo_unitario: '10.5' },
@@ -47,6 +51,7 @@ function createService(overrides: Record<string, any> = {}): ServiceUnderTest {
     resolveActorHistoryUserId: jest.fn().mockReturnValue('user-1'),
     writeSecurityLog: jest.fn().mockResolvedValue(undefined),
     queueWorkOrderConsumoEmail: jest.fn(),
+    queueInventoryReservationEmail: jest.fn(),
     mapConsumoWithCatalogs: jest.fn((saved: any) => ({ id: saved.id })),
     ...overrides,
   });
@@ -114,6 +119,71 @@ describe('KpiMaintenanceService reserva de varios materiales', () => {
     expect(service.createConsumoWithManager).toHaveBeenCalledTimes(2);
     expect(service.appendWorkOrderHistory).not.toHaveBeenCalled();
     expect(service.queueWorkOrderConsumoEmail).not.toHaveBeenCalled();
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('tras un egreso reserva y notifica únicamente las líneas añadidas', async () => {
+    const service = createService({ hasWorkOrderMaterialIssue: jest.fn().mockResolvedValue(true) });
+    const added = [items[0], { ...items[0], cantidad: 1 }];
+    const actor = { username: 'supervisor' };
+
+    await service.createConsumosBatch('wo-1', { items: added }, actor);
+
+    expect(service.queueInventoryReservationEmail).toHaveBeenCalledTimes(1);
+    expect(service.queueInventoryReservationEmail).toHaveBeenCalledWith(service.workOrder, added, actor);
+    expect(service.queueWorkOrderConsumoEmail).not.toHaveBeenCalled();
+  });
+
+  it('rechaza reservar si el usuario carece de permiso de edición', async () => {
+    const service = createService({
+      assertCanEditWorkOrderConsumos: jest.fn().mockRejectedValue(new ForbiddenException()),
+    });
+
+    await expect(service.createConsumosBatch('wo-1', { items })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(service.dataSource.transaction).not.toHaveBeenCalled();
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('usa el permiso de edición de OT de proyecto para un usuario distinto del creador', async () => {
+    const service = createService({ securityServiceUrl: 'https://security.example.com' });
+    delete service.assertCanEditWorkOrderConsumos;
+    const actor = { userId: 'editor-1', username: 'editor', roleName: 'Supervisor' };
+    const workOrder = { ...service.workOrder, maintenance_kind: 'PROYECTO', created_by: 'otro-usuario' };
+    const editPermission = { isReaded: true, isEdited: true };
+    service.getJson = jest.fn().mockResolvedValue({ data: [{ children: [
+      { urlComponent: 'work-orders', permissions: editPermission },
+    ] }] });
+
+    await expect(service.assertCanEditWorkOrderConsumos(workOrder, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    service.getJson.mockResolvedValue({ data: [{ children: [
+      { urlComponent: 'work-orders-proyecto', permissions: editPermission },
+    ] }] });
+    await expect(service.assertCanEditWorkOrderConsumos(workOrder, actor)).resolves.toBeUndefined();
+  });
+
+  it('bloquea la edición de una línea aunque el egreso corresponda a otro material', async () => {
+    const service = createService({ hasWorkOrderMaterialIssue: jest.fn().mockResolvedValue(true) });
+    service.manager.findOne = jest.fn();
+
+    await expect(service.updateConsumo('wo-1', 'existing', { cantidad: 3 })).rejects.toThrow('Solo puedes añadir');
+    expect(service.manager.findOne).not.toHaveBeenCalled();
+    expect(service.manager.save).not.toHaveBeenCalled();
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('antes del egreso edita la reserva y solo avisa por el aumento', async () => {
+    const service = createService();
+    const row = { ...items[0], costo_unitario: 5, subtotal: 10 };
+    service.manager.findOne = jest.fn().mockResolvedValue(row);
+    service.rebuildPendingReservaFromConsumos = jest.fn();
+
+    await service.updateConsumo('wo-1', 'existing', { cantidad: 3, observacion: 'Corrección' });
+
+    expect(row).toMatchObject({ cantidad: 3, subtotal: 15, observacion: 'Corrección' });
+    expect(service.rebuildPendingReservaFromConsumos).toHaveBeenCalledWith('wo-1', 'prod-1', 'bod-1', service.manager);
+    expect(service.queueInventoryReservationEmail).toHaveBeenCalledWith(service.workOrder, [
+      { producto_id: 'prod-1', bodega_id: 'bod-1', cantidad: 1, observacion: 'Corrección' },
+    ], undefined);
   });
 
   it('rechaza una lista vacía sin abrir la transacción', async () => {

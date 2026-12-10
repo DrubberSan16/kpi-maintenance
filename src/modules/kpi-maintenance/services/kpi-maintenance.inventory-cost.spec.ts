@@ -53,7 +53,13 @@ describe('Costo automático de materiales de OT', () => {
     const { service, product, consumptionRepo } = fixture();
     service.findOneOrFail = jest.fn().mockResolvedValue({ id: 'order', status_workflow: 'PLANNED' });
     service.assertOperatorAssignedToWorkOrder = jest.fn();
-    service.assertCanCloseOrVoidWorkOrder = jest.fn();
+    service.assertCanEditWorkOrderConsumos = jest.fn();
+    service.lockWorkOrderForConsumos = service.findOneOrFail;
+    service.hasWorkOrderMaterialIssue = jest.fn().mockResolvedValue(false);
+    service.dataSource.transaction = async (callback: any) => callback({
+      getRepository: () => consumptionRepo,
+      save: jest.fn(),
+    });
     service.assertWorkOrderNotBlockedByActiveAnnex = jest.fn();
     service.applyWorkOrderAuditStamp = jest.fn();
     service.appendWorkOrderHistory = jest.fn();

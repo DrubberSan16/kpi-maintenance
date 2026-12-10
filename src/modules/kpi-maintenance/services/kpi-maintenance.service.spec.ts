@@ -80,6 +80,7 @@ type RepoBag = ReturnType<typeof createRepos>;
 const createDataSourceMock = () =>
   ({
     query: jest.fn().mockResolvedValue([]),
+    manager: { find: jest.fn().mockResolvedValue([]) },
     createQueryRunner: jest.fn(() => ({
       connect: jest.fn(),
       startTransaction: jest.fn(),
@@ -3593,6 +3594,25 @@ describe('KpiMaintenanceService work orders', () => {
   });
 
   it('registrar consumo crea o incrementa la reserva de stock para la OT', async () => {
+    const dataSource = (service as any).dataSource as DataSource;
+    jest.spyOn(service as any, 'assertCanEditWorkOrderConsumos').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'hasWorkOrderMaterialIssue').mockResolvedValue(false);
+    const transactionRepos = new Map([
+      ['ProductoEntity', repos.productoRepo],
+      ['BodegaEntity', repos.bodegaRepo],
+      ['StockBodegaEntity', repos.stockRepo],
+      ['KardexEntity', repos.kardexRepo],
+      ['ConsumoRepuestoEntity', repos.consumoRepo],
+      ['ReservaStockEntity', repos.reservaRepo],
+      ['WorkOrderEntity', repos.woRepo],
+    ]);
+    const manager = {
+      query: dataSource.query,
+      getRepository: (entity: { name: string }) => transactionRepos.get(entity.name) ?? createRepo(),
+      findOne: (entity: { name: string }, options: any) => transactionRepos.get(entity.name)?.findOne(options),
+      save: (entity: { name: string }, value: any) => transactionRepos.get(entity.name)?.save(value),
+    };
+    (dataSource.transaction as jest.Mock).mockImplementation(async (callback) => callback(manager));
     repos.woRepo.findOne.mockResolvedValue({
       id: 'wo-1',
       created_by: 'creador',
@@ -3664,6 +3684,8 @@ describe('KpiMaintenanceService work orders', () => {
   });
 
   it('impide eliminar un consumo cuando ya existe una salida de material', async () => {
+    jest.spyOn(service as any, 'assertCanEditWorkOrderConsumos').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'hasWorkOrderMaterialIssue').mockResolvedValue(true);
     jest
       .spyOn(service as any, 'assertWorkOrderAnnulmentAllowed')
       .mockResolvedValue(undefined);
@@ -3710,7 +3732,9 @@ describe('KpiMaintenanceService work orders', () => {
     expect(rollbackTransaction).toHaveBeenCalledTimes(1);
   });
 
-  it('solo permite reducir la cantidad pendiente y conserva lo ya emitido', async () => {
+  it('impide reducir una solicitud después de registrar el primer egreso', async () => {
+    jest.spyOn(service as any, 'assertCanEditWorkOrderConsumos').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'hasWorkOrderMaterialIssue').mockResolvedValue(true);
     jest
       .spyOn(service as any, 'assertWorkOrderAnnulmentAllowed')
       .mockResolvedValue(undefined);
@@ -3758,20 +3782,16 @@ describe('KpiMaintenanceService work orders', () => {
       }),
     };
 
-    await service.reduceConsumo(
+    await expect(service.reduceConsumo(
       'wo-1',
       'consumo-1',
       { cantidad_restar: 3 },
       { username: 'admin', roleName: 'ADMINISTRADOR' } as any,
-    );
+    )).rejects.toThrow('Solo puedes añadir');
 
-    expect(consumo).toMatchObject({ cantidad: 2, subtotal: 4, is_deleted: false });
-    expect(rebuildSpy).toHaveBeenCalledWith(
-      'wo-1',
-      'producto-1',
-      'bodega-1',
-      manager,
-    );
+    expect(consumo).toMatchObject({ cantidad: 5, subtotal: 10, is_deleted: false });
+    expect(manager.save).not.toHaveBeenCalled();
+    expect(rebuildSpy).not.toHaveBeenCalled();
   });
 
   it('presenta OT, equipo, solicitante y materiales en el correo de reserva', () => {
@@ -4080,7 +4100,7 @@ describe('KpiMaintenanceService work orders', () => {
       roleName: 'SUPER ADMINISTRADOR',
     } as any);
 
-    expect(result.data).toEqual(workOrder);
+    expect(result.data).toEqual({ ...workOrder, has_material_issue: false });
   });
 });
 

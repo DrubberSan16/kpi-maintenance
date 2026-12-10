@@ -135,6 +135,7 @@ import {
   ScrapMaterialsDto,
   CreateWorkOrderDto,
   ReduceConsumoDto,
+  UpdateConsumoDto,
   DailyOperationsReportQueryDto,
   DateRangeDto,
   EquipoCriticidadEnum,
@@ -426,6 +427,7 @@ type SucursalScopeContext = {
 };
 
 type RequestActorContext = {
+  sucursalId?: string | null;
   userId?: string | null;
   username?: string | null;
   displayName?: string | null;
@@ -30782,8 +30784,12 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     }
     await this.assertWorkOrderVisibleForSucursal(row, sucursalId);
     await this.assertOperatorAssignedToWorkOrder(id, actor);
+    const [enriched, hasMaterialIssue] = await Promise.all([
+      this.enrichWorkOrder(row, actor),
+      this.hasWorkOrderMaterialIssue(this.dataSource.manager, id),
+    ]);
     return this.wrap(
-      await this.enrichWorkOrder(row, actor),
+      { ...enriched, has_material_issue: hasMaterialIssue },
       'Work order obtenida',
     );
   }
@@ -30957,6 +30963,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       producto,
       bodega,
       subtotal,
+      reservableStock,
     };
   }
 
@@ -32027,6 +32034,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     const reservedConsumos: Array<
       CreateConsumoDto & { costo_unitario: number; subtotal: number }
     > = [];
+    let isAdditionalReservation = false;
     let currentPhase = 'validar cabecera de la OT';
     const summary = {
       tareas_nuevas: Array.isArray(dto.tareas_nuevas)
@@ -32065,6 +32073,14 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
 
     try {
       transactionResult = await this.dataSource.transaction(async (manager) => {
+        if (workOrderId && consumosPendientes.length) {
+          currentPhase = 'validar permiso para reservar materiales';
+          const current = await this.findOneOrFail(manager.getRepository(WorkOrderEntity), {
+            id: workOrderId,
+            is_deleted: false,
+          });
+          await this.assertCanEditWorkOrderConsumos(current, actor);
+        }
         currentPhase = 'guardar cabecera de la OT';
         const headerResult = await this.saveWorkOrderHeaderWithManager(
           manager,
@@ -32125,9 +32141,12 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
           );
         }
 
-        if (consumosPendientes.length && !headerResult.isNew) await this.assertCanCloseOrVoidWorkOrder(headerResult.workOrder, actor, 'registrar materiales en Consumos de');
+        if (workOrderId && consumosPendientes.length) {
+          isAdditionalReservation = await this.hasWorkOrderMaterialIssue(manager, workOrderId);
+        }
         for (const [index, consumo] of consumosPendientes.entries()) {
           currentPhase = `reservar el material ${index + 1} de ${consumosPendientes.length}`;
+          await this.assertWarehouseVisibleForSucursal(consumo.bodega_id, actor?.sucursalId);
           const reserved = await this.createConsumoWithManager(
             manager,
             headerResult.workOrder,
@@ -32400,7 +32419,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       this.syncAlertsForWorkOrder(saved),
     );
     if (reservedConsumos.length) {
-      this.queueWorkOrderConsumoEmail(saved, reservedConsumos, actor);
+      if (isAdditionalReservation) this.queueInventoryReservationEmail(saved, reservedConsumos, actor);
+      else this.queueWorkOrderConsumoEmail(saved, reservedConsumos, actor);
     }
     if (dto.salida_materiales_pendiente?.items?.length) {
       await safePostCommit('la alerta de stock por salida de materiales', () =>
@@ -33203,23 +33223,51 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       .replace(/[\s_]+/g, '-');
   }
 
-  private findEquipmentEditPermission(nodes: unknown): boolean {
+  private findMenuEditPermission(nodes: unknown, component: string): boolean {
     if (!Array.isArray(nodes)) return false;
     return nodes.some((value: unknown) => {
       if (!value || typeof value !== 'object') return false;
       const node = value as Record<string, unknown>;
       const permissions = node.permissions;
       return (
-        (this.normalizeMenuComponentName(node.urlComponent) === 'equipos' &&
+        (this.normalizeMenuComponentName(node.urlComponent) === component &&
           permissions !== null &&
           typeof permissions === 'object' &&
           'isReaded' in permissions &&
           permissions.isReaded === true &&
           'isEdited' in permissions &&
           permissions.isEdited === true) ||
-        this.findEquipmentEditPermission(node.children)
+        this.findMenuEditPermission(node.children, component)
       );
     });
+  }
+
+  private async assertCanEditWorkOrderConsumos(
+    workOrder: WorkOrderEntity,
+    actor?: RequestActorContext | null,
+  ) {
+    if (actor?.sucursalId) {
+      await this.assertWorkOrderVisibleForSucursal(workOrder, actor.sucursalId);
+    }
+    await this.assertOperatorAssignedToWorkOrder(workOrder.id, actor);
+    if (this.isSuperAdministratorRoleName(actor?.roleName ?? undefined)) return;
+
+    const userId = this.firstNonEmptyString(actor?.userId);
+    if (userId && this.securityServiceUrl) {
+      const component = this.isProyectoMaintenanceKind(workOrder.maintenance_kind)
+        ? 'work-orders-proyecto'
+        : 'work-orders';
+      try {
+        const payload: unknown = await this.getJson(
+          `${this.securityServiceUrl}/menu-users/tree/by-user/${encodeURIComponent(userId)}`,
+        );
+        if (this.findMenuEditPermission(this.unwrapServiceData<unknown>(payload), component)) return;
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'desconocido';
+        this.logger.warn(`No se pudo verificar el permiso de edición de la OT: ${message}`);
+      }
+    }
+    throw new ForbiddenException('Se requiere permiso de edición en el módulo de la orden de trabajo para gestionar sus consumos.');
   }
 
   private async hasEquipmentEditPermission(actor?: RequestActorContext | null) {
@@ -33231,8 +33279,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       const payload: unknown = await this.getJson(
         `${this.securityServiceUrl}/menu-users/tree/by-user/${encodeURIComponent(userId)}`,
       );
-      return this.findEquipmentEditPermission(
+      return this.findMenuEditPermission(
         this.unwrapServiceData<unknown>(payload),
+        'equipos',
       );
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'desconocido';
@@ -35407,74 +35456,57 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  private async lockWorkOrderForConsumos(manager: EntityManager, workOrderId: string) {
+    const workOrder = await manager.findOne(WorkOrderEntity, {
+      where: { id: workOrderId, is_deleted: false },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!workOrder) throw new NotFoundException('Orden de trabajo no encontrada');
+    return workOrder;
+  }
+
+  private async hasWorkOrderMaterialIssue(manager: EntityManager, workOrderId: string) {
+    const issues = await this.findWorkOrderIssueMovements(manager, workOrderId);
+    return issues.some((issue) => !['ANULADA', 'ANULADO'].includes(this.normalizeRoleName(issue.estado)));
+  }
+
+  private async assertWorkOrderConsumoRowsEditable(manager: EntityManager, workOrder: WorkOrderEntity) {
+    this.assertWorkOrderAllowsMaterialReservation(workOrder);
+    if (await this.hasWorkOrderMaterialIssue(manager, workOrder.id)) {
+      throw new ConflictException('La OT ya tiene un egreso de materiales. Solo puedes añadir nuevas cantidades en Consumos.');
+    }
+  }
+
   async createConsumo(
     workOrderId: string,
     dto: CreateConsumoDto,
     actor?: RequestActorContext | null,
   ) {
-    const workOrder = await this.findOneOrFail(this.woRepo, {
+    const current = await this.findOneOrFail(this.woRepo, {
       id: workOrderId,
       is_deleted: false,
     });
-    await this.assertCanCloseOrVoidWorkOrder(workOrder, actor, 'registrar materiales en Consumos de');
-    this.assertWorkOrderAllowsMaterialReservation(workOrder);
-    await this.assertOperatorAssignedToWorkOrder(workOrderId, actor);
-    await this.assertWorkOrderNotBlockedByActiveAnnex(
-      workOrder,
-      undefined,
-      'registrar consumos',
-    );
-    if (!dto.bodega_id) {
-      throw new BadRequestException('La bodega es obligatoria para registrar el consumo.');
-    }
-
-    // La reserva admite material que la bodega no tiene: reservar es declarar
-    // una necesidad, no mover stock. Lo que falte viaja en el correo de reserva
-    // para que bodega y administracion lo vean, y la salida real sigue validando
-    // la existencia -- ahi si no se puede entregar lo que no hay.
-    const reservableStock = await this.resolveReservationAvailability(
-      dto.producto_id,
-      dto.bodega_id,
-      dto.cantidad,
-    );
-    const { producto, bodega } = reservableStock;
-    this.assertOilProductAllowedForWorkOrder(workOrder, producto);
-    const costReference = await this.resolveInventoryCostReference(
-      dto.producto_id,
-      dto.bodega_id,
-      undefined,
-      { allowMissingStock: true },
-    );
-    const costoUnitario = costReference.costo_unitario;
-    const subtotal = dto.cantidad * costoUnitario;
-    const saved = await this.consumoRepo.save(
-      this.consumoRepo.create({
-        ...dto,
-        costo_unitario: costoUnitario,
-        work_order_id: workOrderId,
-        subtotal,
-      }),
-    );
-    await this.upsertReservedMaterial(
-      workOrderId,
-      dto.producto_id,
-      dto.bodega_id,
-      dto.cantidad,
-    );
-    this.applyWorkOrderAuditStamp(workOrder, actor, 'PROCESSED');
-    workOrder.updated_by =
-      this.firstNonEmptyString(actor?.username) ?? workOrder.updated_by ?? null;
-    await this.woRepo.save(workOrder);
+    this.assertWorkOrderAllowsMaterialReservation(current);
+    await this.assertCanEditWorkOrderConsumos(current, actor);
+    await this.assertWarehouseVisibleForSucursal(dto.bodega_id, actor?.sucursalId);
+    const { workOrder, hadIssue, saved, producto, bodega, subtotal, reservableStock } =
+      await this.dataSource.transaction(async (manager) => {
+        const workOrder = await this.lockWorkOrderForConsumos(manager, workOrderId);
+        await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, manager, 'registrar consumos');
+        const hadIssue = await this.hasWorkOrderMaterialIssue(manager, workOrderId);
+        const result = await this.createConsumoWithManager(manager, workOrder, dto);
+        this.applyWorkOrderAuditStamp(workOrder, actor, 'PROCESSED');
+        workOrder.updated_by = this.firstNonEmptyString(actor?.username) ?? workOrder.updated_by ?? null;
+        await manager.save(WorkOrderEntity, workOrder);
+        return { ...result, workOrder, hadIssue };
+      });
     await this.appendWorkOrderHistory(workOrderId, this.normalizeWorkflowStatus(workOrder.status_workflow), `Consumo registrado para producto ${dto.producto_id} por ${dto.cantidad}`, { fromStatus: workOrder.status_workflow, changedBy: this.resolveActorHistoryUserId(actor) });
     await this.writeSecurityLog({
       description: `[WO:${workOrderId}] Consumo registrado producto ${dto.producto_id} cantidad ${dto.cantidad}`,
       typeLog: 'CONSUMO',
     });
-    this.queueWorkOrderConsumoEmail(
-      workOrder,
-      [{ ...dto, costo_unitario: costoUnitario, subtotal }],
-      actor,
-    );
+    if (hadIssue) this.queueInventoryReservationEmail(workOrder, [dto], actor);
+    else this.queueWorkOrderConsumoEmail(workOrder, [{ ...dto, costo_unitario: this.toNumeric(saved.costo_unitario), subtotal }], actor);
     return this.wrap(
       {
         ...this.mapConsumoWithCatalogs(
@@ -35510,24 +35542,20 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     actor?: RequestActorContext | null,
   ) {
     const items = dto.items ?? [];
-    const consumptionOrder = await this.findOneOrFail(this.woRepo, { id: workOrderId, is_deleted: false });
-    await this.assertCanCloseOrVoidWorkOrder(consumptionOrder, actor, 'registrar materiales en Consumos de');
     if (!items.length) {
       throw new BadRequestException('Indica al menos un material para reservar.');
     }
-    const workOrder = await this.findOneOrFail(this.woRepo, {
+    const current = await this.findOneOrFail(this.woRepo, {
       id: workOrderId,
       is_deleted: false,
     });
-    this.assertWorkOrderAllowsMaterialReservation(workOrder);
-    await this.assertOperatorAssignedToWorkOrder(workOrderId, actor);
-    await this.assertWorkOrderNotBlockedByActiveAnnex(
-      workOrder,
-      undefined,
-      'registrar consumos',
-    );
+    this.assertWorkOrderAllowsMaterialReservation(current);
+    await this.assertCanEditWorkOrderConsumos(current, actor);
 
-    const reserved = await this.dataSource.transaction(async (manager) => {
+    const { workOrder, hadIssue, reserved } = await this.dataSource.transaction(async (manager) => {
+      const workOrder = await this.lockWorkOrderForConsumos(manager, workOrderId);
+      await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, manager, 'registrar consumos');
+      const hadIssue = await this.hasWorkOrderMaterialIssue(manager, workOrderId);
       const rows: Array<
         Awaited<ReturnType<KpiMaintenanceService['createConsumoWithManager']>> & {
           item: CreateConsumoDto;
@@ -35535,6 +35563,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       > = [];
       for (const [index, item] of items.entries()) {
         try {
+          await this.assertWarehouseVisibleForSucursal(item.bodega_id, actor?.sucursalId);
           const result = await this.createConsumoWithManager(manager, workOrder, item);
           rows.push({ ...result, item });
         } catch (error: any) {
@@ -35550,7 +35579,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       workOrder.updated_by =
         this.firstNonEmptyString(actor?.username) ?? workOrder.updated_by ?? null;
       await manager.save(WorkOrderEntity, workOrder);
-      return rows;
+      return { workOrder, hadIssue, reserved: rows };
     });
 
     const workflow = this.normalizeWorkflowStatus(workOrder.status_workflow);
@@ -35569,15 +35598,19 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         typeLog: 'CONSUMO',
       });
     }
-    this.queueWorkOrderConsumoEmail(
-      workOrder,
-      reserved.map(({ item, saved, subtotal }) => ({
-        ...item,
-        costo_unitario: this.toNumeric(saved.costo_unitario, 0),
-        subtotal,
-      })),
-      actor,
-    );
+    if (hadIssue) {
+      this.queueInventoryReservationEmail(workOrder, reserved.map(({ item }) => item), actor);
+    } else {
+      this.queueWorkOrderConsumoEmail(
+        workOrder,
+        reserved.map(({ item, saved, subtotal }) => ({
+          ...item,
+          costo_unitario: this.toNumeric(saved.costo_unitario, 0),
+          subtotal,
+        })),
+        actor,
+      );
+    }
     return this.wrap(
       reserved.map(({ saved, producto, bodega }) =>
         this.mapConsumoWithCatalogs(
@@ -35592,6 +35625,57 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  async updateConsumo(
+    workOrderId: string,
+    consumoId: string,
+    dto: UpdateConsumoDto,
+    actor?: RequestActorContext | null,
+  ) {
+    const current = await this.findOneOrFail(this.woRepo, { id: workOrderId, is_deleted: false });
+    await this.assertCanEditWorkOrderConsumos(current, actor);
+    const { workOrder, consumo, added } = await this.dataSource.transaction(async (manager) => {
+      const workOrder = await this.lockWorkOrderForConsumos(manager, workOrderId);
+      await this.assertWorkOrderConsumoRowsEditable(manager, workOrder);
+      await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, manager, 'editar consumos');
+      const consumo = await manager.findOne(ConsumoRepuestoEntity, {
+        where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
+      });
+      if (!consumo) throw new NotFoundException('Consumo no encontrado');
+      if (!consumo.bodega_id) throw new ConflictException('El consumo no tiene una bodega válida.');
+      await this.assertWarehouseVisibleForSucursal(consumo.bodega_id, actor?.sucursalId);
+
+      const previous = this.toNumeric(consumo.cantidad);
+      const added = Number((dto.cantidad - previous).toFixed(6));
+      consumo.cantidad = dto.cantidad;
+      consumo.subtotal = Number((dto.cantidad * this.toNumeric(consumo.costo_unitario)).toFixed(4));
+      if (dto.observacion !== undefined) consumo.observacion = dto.observacion?.trim() ?? '';
+      await manager.save(ConsumoRepuestoEntity, consumo);
+      if (added !== 0) {
+        await this.rebuildPendingReservaFromConsumos(workOrderId, consumo.producto_id, consumo.bodega_id, manager);
+      }
+      this.applyWorkOrderAuditStamp(workOrder, actor, 'PROCESSED');
+      workOrder.updated_by = this.firstNonEmptyString(actor?.username) ?? workOrder.updated_by ?? null;
+      await manager.save(WorkOrderEntity, workOrder);
+      return { workOrder, consumo, added };
+    });
+
+    await this.appendWorkOrderHistory(
+      workOrderId,
+      this.normalizeWorkflowStatus(workOrder.status_workflow),
+      `Consumo actualizado para producto ${consumo.producto_id}: ${consumo.cantidad} solicitado`,
+      { fromStatus: workOrder.status_workflow, changedBy: this.resolveActorHistoryUserId(actor) },
+    );
+    if (added > 0) {
+      this.queueInventoryReservationEmail(workOrder, [{
+        producto_id: consumo.producto_id,
+        bodega_id: consumo.bodega_id,
+        cantidad: added,
+        observacion: consumo.observacion,
+      }], actor);
+    }
+    return this.wrap({ id: consumo.id, cantidad: consumo.cantidad, observacion: consumo.observacion }, 'Consumo actualizado');
+  }
+
   async deleteConsumo(
     workOrderId: string,
     consumoId: string,
@@ -35604,10 +35688,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     let workOrder: WorkOrderEntity | null = null;
     let consumo: ConsumoRepuestoEntity | null = null;
     try {
-      workOrder = await qr.manager.findOne(WorkOrderEntity, {
-        where: { id: workOrderId, is_deleted: false },
-      });
-      if (!workOrder) throw new NotFoundException('Orden de trabajo no encontrada');
+      workOrder = await this.lockWorkOrderForConsumos(qr.manager, workOrderId);
+      await this.assertCanEditWorkOrderConsumos(workOrder, actor);
+      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder);
       consumo = await qr.manager.findOne(ConsumoRepuestoEntity, {
         where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
       });
@@ -35615,6 +35698,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       if (!consumo.bodega_id) {
         throw new ConflictException('El consumo no tiene una bodega válida.');
       }
+      await this.assertWarehouseVisibleForSucursal(consumo.bodega_id, actor?.sucursalId);
       const totals = await this.calculatePlannedAndIssuedMaterialTotals(
         workOrderId,
         consumo.producto_id,
@@ -35677,10 +35761,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     let consumo: ConsumoRepuestoEntity | null = null;
     const reduction = this.toNumeric(dto.cantidad_restar, 0);
     try {
-      workOrder = await qr.manager.findOne(WorkOrderEntity, {
-        where: { id: workOrderId, is_deleted: false },
-      });
-      if (!workOrder) throw new NotFoundException('Orden de trabajo no encontrada');
+      workOrder = await this.lockWorkOrderForConsumos(qr.manager, workOrderId);
+      await this.assertCanEditWorkOrderConsumos(workOrder, actor);
+      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder);
       consumo = await qr.manager.findOne(ConsumoRepuestoEntity, {
         where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
       });
@@ -35688,6 +35771,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       if (!consumo.bodega_id) {
         throw new ConflictException('El consumo no tiene una bodega válida.');
       }
+      await this.assertWarehouseVisibleForSucursal(consumo.bodega_id, actor?.sucursalId);
       const totals = await this.calculatePlannedAndIssuedMaterialTotals(
         workOrderId,
         consumo.producto_id,
