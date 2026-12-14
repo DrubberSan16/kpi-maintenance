@@ -2450,7 +2450,7 @@ export class KpiMaintenanceController {
   }
 
   @ApiTags('Work Orders')
-  @ApiOperation({ summary: 'Editar una solicitud de consumo antes del primer egreso de la OT' })
+  @ApiOperation({ summary: 'Editar un consumo según el permiso individual y la salida del material' })
   @Patch('work-orders/:id/consumos/:consumoId')
   updateConsumo(
     @Param('id') id: string,
@@ -2476,7 +2476,7 @@ export class KpiMaintenanceController {
 
   @ApiTags('Work Orders')
   @ApiOperation({
-    summary: 'Restar la cantidad pendiente de un consumo con salida parcial',
+    summary: 'Restar cantidad de una solicitud sin salida de material',
   })
   @Patch('work-orders/:id/consumos/:consumoId/reduce')
   reduceConsumo(

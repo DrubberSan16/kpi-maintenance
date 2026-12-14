@@ -31,6 +31,7 @@ function createService(overrides: Record<string, any> = {}): ServiceUnderTest {
     manager,
     workOrder,
     woRepo: {},
+    consumptionEditorIds: new Set(['editor-1']),
     dataSource: { transaction: jest.fn(async (work: any) => work(manager)) },
     findOneOrFail: jest.fn().mockResolvedValue(workOrder),
     assertWorkOrderAllowsMaterialReservation: jest.fn(),
@@ -206,5 +207,83 @@ describe('KpiMaintenanceService reserva de varios materiales', () => {
       service.createConsumosBatch('wo-1', { items }),
     ).rejects.toThrow('La OT está cerrada');
     expect(service.createConsumoWithManager).not.toHaveBeenCalled();
+  });
+});
+
+describe('Ajustes por material en una OT con egresos', () => {
+  const actor = { userId: 'editor-1', roleName: 'Tecnico' };
+  function fixture(issuedQty: number) {
+    const service = createService({
+      hasWorkOrderMaterialIssue: jest.fn().mockResolvedValue(true),
+      assertWorkOrderAnnulmentAllowed: jest.fn().mockRejectedValue(new ForbiddenException()),
+      calculatePlannedAndIssuedMaterialTotals: jest.fn().mockResolvedValue({
+        issuedQty, plannedQty: 300, pendingQty: 300 - issuedQty,
+      }),
+      rebuildPendingReservaFromConsumos: jest.fn(),
+    });
+    const row = { ...items[0], cantidad: '300.000000', costo_unitario: 2, observacion: 'Cable' };
+    service.manager.findOne = jest.fn().mockResolvedValue(row);
+    const runner = {
+      manager: service.manager, connect: jest.fn(), startTransaction: jest.fn(),
+      commitTransaction: jest.fn(), rollbackTransaction: jest.fn(), release: jest.fn(),
+    };
+    service.dataSource.createQueryRunner = () => runner;
+    return { service, row, runner };
+  }
+
+  it.each([200, 300])('permite añadir con %i emitidos y avisa solo por la diferencia', async (issued) => {
+    const { service, row } = fixture(issued);
+    await service.updateConsumo('wo-1', 'c', { cantidad: 310, cantidad_anterior: 300 }, actor);
+    expect(row).toMatchObject({ cantidad: 310, subtotal: 620, observacion: 'Cable' });
+    expect(service.calculatePlannedAndIssuedMaterialTotals).toHaveBeenCalledWith(
+      'wo-1', 'prod-1', 'bod-1', service.manager,
+    );
+    expect(service.rebuildPendingReservaFromConsumos).toHaveBeenCalledTimes(1);
+    expect(service.queueInventoryReservationEmail).toHaveBeenCalledWith(
+      service.workOrder, [expect.objectContaining({ cantidad: 10 })], actor,
+    );
+  });
+
+  it.each([200, 300])('protege contra edición, reducción y borrado con %i emitidos', async (issued) => {
+    const { service, runner } = fixture(issued);
+    for (const dto of [{ cantidad: 299 }, { cantidad: 300 }, { cantidad: 301, observacion: 'Otra' }]) {
+      await expect(service.updateConsumo('wo-1', 'c', dto, actor)).rejects.toThrow('Solo puedes añadir');
+    }
+    await expect(service.deleteConsumo('wo-1', 'c', actor)).rejects.toThrow('No se puede eliminar');
+    await expect(service.reduceConsumo('wo-1', 'c', { cantidad_restar: 1 }, actor)).rejects.toThrow('Solo puedes añadir');
+    expect(runner.rollbackTransaction).toHaveBeenCalledTimes(2);
+    expect(service.manager.save).not.toHaveBeenCalled();
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('permite quitar sin permiso de anulación si la salida corresponde a otro producto', async () => {
+    const { service, row, runner } = fixture(0);
+    await service.deleteConsumo('wo-1', 'c', actor);
+    expect(row).toMatchObject({ is_deleted: true });
+    expect(service.rebuildPendingReservaFromConsumos).toHaveBeenCalledWith(
+      'wo-1', 'prod-1', 'bod-1', runner.manager,
+    );
+    expect(service.assertCanEditWorkOrderConsumos).toHaveBeenCalledWith(service.workOrder, actor);
+    expect(service.assertWarehouseVisibleForSucursal).toHaveBeenCalled();
+    expect(service.assertWorkOrderAnnulmentAllowed).not.toHaveBeenCalled();
+    expect(runner.commitTransaction).toHaveBeenCalled();
+  });
+
+  it('permite modificar una cantidad sin salida y detecta cambios concurrentes', async () => {
+    const { service, row } = fixture(0);
+    await service.updateConsumo('wo-1', 'c', { cantidad: 150, cantidad_anterior: 300 }, actor);
+    expect(row).toMatchObject({ cantidad: 150, subtotal: 300 });
+    await expect(service.updateConsumo('wo-1', 'c', { cantidad: 320, cantidad_anterior: 300 }, actor))
+      .rejects.toThrow('La cantidad cambió');
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('exige tanto la cuenta habilitada como el permiso de edición', async () => {
+    const { service } = fixture(0);
+    await expect(service.updateConsumo('wo-1', 'c', { cantidad: 310 }, { userId: 'otro' }))
+      .rejects.toThrow('Solo puedes añadir');
+    service.assertCanEditWorkOrderConsumos.mockRejectedValue(new ForbiddenException());
+    await expect(service.deleteConsumo('wo-1', 'c', actor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(service.manager.save).not.toHaveBeenCalled();
   });
 });
