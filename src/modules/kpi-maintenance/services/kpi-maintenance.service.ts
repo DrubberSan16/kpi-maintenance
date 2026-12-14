@@ -4199,7 +4199,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       ? await manager.findOne(ReservaStockEntity, { where })
       : await this.reservaRepo.findOne({ where });
 
-    if (totals.pendingQty <= 0) {
+    if (Number(totals.pendingQty.toFixed(6)) <= 0) {
       if (existing) {
         existing.cantidad = 0;
         existing.estado = 'LIBERADO';
@@ -35667,11 +35667,18 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       }
       // Bodega entrega por OT, producto y bodega, incluso si hay varias solicitudes.
       if (this.canAdjustConsumptionByMaterial(actor)) {
-        const { issuedQty } = await this.calculatePlannedAndIssuedMaterialTotals(
+        const { issuedQty, pendingQty } = await this.calculatePlannedAndIssuedMaterialTotals(
           workOrderId, consumo.producto_id, consumo.bodega_id, manager,
         );
-        if (issuedQty > 0 && (added <= 0 || dto.observacion !== undefined)) {
-          throw new ConflictException('Este material ya tiene salida. Solo puedes añadir cantidad.');
+        if (issuedQty > 0) {
+          if (added === 0 || dto.observacion !== undefined) {
+            throw new ConflictException('Este material ya tiene salida. Solo puedes ajustar la cantidad solicitada.');
+          }
+          if (-added > Number(pendingQty.toFixed(6))) {
+            throw new ConflictException(
+              `Ya se entregaron ${issuedQty} de este material. Solo puedes quitar la cantidad pendiente.`,
+            );
+          }
         }
       }
       consumo.cantidad = dto.cantidad;
@@ -35811,13 +35818,13 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         qr.manager,
       );
       const rowQuantity = this.toNumeric(consumo.cantidad, 0);
-      if (totals.issuedQty > 0) {
+      if (totals.issuedQty > 0 && !this.canAdjustConsumptionByMaterial(actor)) {
         throw new ConflictException('Este material ya tiene salida. Solo puedes añadir cantidad.');
       }
-      const maximumReduction = Math.min(rowQuantity, totals.pendingQty);
-      if (reduction <= 0 || reduction - maximumReduction > 0.000001) {
+      const maximumReduction = Math.min(rowQuantity, Number(totals.pendingQty.toFixed(6)));
+      if (reduction <= 0 || reduction > maximumReduction) {
         throw new ConflictException(
-          `Solo puedes restar hasta ${maximumReduction.toFixed(2)}, que corresponde a la cantidad aún no emitida.`,
+          `Solo puedes restar hasta ${maximumReduction}, que corresponde a la cantidad aún no emitida.`,
         );
       }
 

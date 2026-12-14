@@ -2476,7 +2476,7 @@ export class KpiMaintenanceController {
 
   @ApiTags('Work Orders')
   @ApiOperation({
-    summary: 'Restar cantidad de una solicitud sin salida de material',
+    summary: 'Restar solo la cantidad pendiente de una solicitud de material',
   })
   @Patch('work-orders/:id/consumos/:consumoId/reduce')
   reduceConsumo(

@@ -244,13 +244,46 @@ describe('Ajustes por material en una OT con egresos', () => {
     );
   });
 
-  it.each([200, 300])('protege contra edición, reducción y borrado con %i emitidos', async (issued) => {
+  it('corrige de 200 a 100 cuando se entregaron 100 y libera la reserva sin generar otro pedido', async () => {
+    const { service, row } = fixture(100);
+    row.cantidad = '200.000000';
+    service.calculatePlannedAndIssuedMaterialTotals.mockResolvedValueOnce({
+      issuedQty: 100, plannedQty: 200, pendingQty: 100,
+    }).mockResolvedValueOnce({ issuedQty: 100, plannedQty: 100, pendingQty: 0 });
+    const reservation = { cantidad: 100, estado: 'RESERVADO', is_deleted: false };
+    service.manager.findOne.mockResolvedValueOnce(row).mockResolvedValueOnce(reservation);
+    delete service.rebuildPendingReservaFromConsumos;
+    await service.updateConsumo('wo-1', 'c', { cantidad: 100, cantidad_anterior: 200 }, actor);
+    expect(row).toMatchObject({ cantidad: 100, subtotal: 200, observacion: 'Cable' });
+    expect(reservation).toMatchObject({ cantidad: 0, estado: 'LIBERADO', is_deleted: true });
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('mantiene el pendiente restante al corregir una de varias solicitudes del mismo material', async () => {
+    const { service, row } = fixture(200);
+    row.cantidad = '120';
+    await service.updateConsumo('wo-1', 'c', { cantidad: 70, cantidad_anterior: 120 }, actor);
+    expect(row.cantidad).toBe(70);
+    expect(service.rebuildPendingReservaFromConsumos).toHaveBeenCalledTimes(1);
+    expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
+  });
+
+  it('permite restar solo el pendiente en la ruta de reducción', async () => {
+    const { service, row, runner } = fixture(200);
+    await service.reduceConsumo('wo-1', 'c', { cantidad_restar: 100 }, actor);
+    expect(row).toMatchObject({ cantidad: 200, subtotal: 400 });
+    expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([200, 300])('protege lo ya entregado y el borrado con %i emitidos', async (issued) => {
     const { service, runner } = fixture(issued);
-    for (const dto of [{ cantidad: 299 }, { cantidad: 300 }, { cantidad: 301, observacion: 'Otra' }]) {
-      await expect(service.updateConsumo('wo-1', 'c', dto, actor)).rejects.toThrow('Solo puedes añadir');
+    await expect(service.updateConsumo('wo-1', 'c', { cantidad: issued - 0.000001 }, actor))
+      .rejects.toThrow('Solo puedes quitar la cantidad pendiente');
+    for (const dto of [{ cantidad: 300 }, { cantidad: 301, observacion: 'Otra' }]) {
+      await expect(service.updateConsumo('wo-1', 'c', dto, actor)).rejects.toThrow('Solo puedes ajustar');
     }
     await expect(service.deleteConsumo('wo-1', 'c', actor)).rejects.toThrow('No se puede eliminar');
-    await expect(service.reduceConsumo('wo-1', 'c', { cantidad_restar: 1 }, actor)).rejects.toThrow('Solo puedes añadir');
+    await expect(service.reduceConsumo('wo-1', 'c', { cantidad_restar: 300 - issued + 0.000001 }, actor)).rejects.toThrow('Solo puedes restar');
     expect(runner.rollbackTransaction).toHaveBeenCalledTimes(2);
     expect(service.manager.save).not.toHaveBeenCalled();
     expect(service.queueInventoryReservationEmail).not.toHaveBeenCalled();
