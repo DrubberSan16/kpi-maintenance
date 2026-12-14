@@ -1617,6 +1617,12 @@ export class ReduceConsumoDto {
 }
 
 export class UpdateConsumoDto {
+  @ApiPropertyOptional({ description: 'Cantidad de la fila al abrir el editor' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  cantidad_anterior?: number;
+
   @ApiProperty({ description: 'Cantidad solicitada', minimum: 0.000001 })
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })

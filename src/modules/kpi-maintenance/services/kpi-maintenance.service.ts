@@ -5830,6 +5830,16 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     process.env.INTERNAL_SERVICE_TOKEN || '',
   ).trim();
 
+  private readonly consumptionEditorIds = new Set(
+    (process.env.WORK_ORDER_CONSUMPTION_EDITOR_IDS || '')
+      .split(',').map((id) => id.trim().toLowerCase()).filter(Boolean),
+  );
+
+  private canAdjustConsumptionByMaterial(actor?: RequestActorContext | null) {
+    const id = actor?.userId?.trim().toLowerCase();
+    return !!id && this.consumptionEditorIds.has(id);
+  }
+
   private readonly publicBaseUrl = (
     process.env.PUBLIC_BASE_URL || process.env.APP_PUBLIC_URL || ''
   ).replace(/\/$/, '');
@@ -34711,6 +34721,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         const pending = transferPendingMap.get(key);
         return {
           ...this.mapConsumoWithCatalogs(row, productMap, warehouseMap),
+          ajuste_por_material: this.canAdjustConsumptionByMaterial(actor),
           cantidad_reservada: totals?.plannedQty ?? this.toNumeric(row.cantidad, 0),
           cantidad_emitida: totals?.issuedQty ?? 0,
           cantidad_pendiente: totals?.pendingQty ?? this.toNumeric(row.cantidad, 0),
@@ -35470,8 +35481,13 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     return issues.some((issue) => !['ANULADA', 'ANULADO'].includes(this.normalizeRoleName(issue.estado)));
   }
 
-  private async assertWorkOrderConsumoRowsEditable(manager: EntityManager, workOrder: WorkOrderEntity) {
+  private async assertWorkOrderConsumoRowsEditable(
+    manager: EntityManager,
+    workOrder: WorkOrderEntity,
+    actor?: RequestActorContext | null,
+  ) {
     this.assertWorkOrderAllowsMaterialReservation(workOrder);
+    if (this.canAdjustConsumptionByMaterial(actor)) return;
     if (await this.hasWorkOrderMaterialIssue(manager, workOrder.id)) {
       throw new ConflictException('La OT ya tiene un egreso de materiales. Solo puedes añadir nuevas cantidades en Consumos.');
     }
@@ -35635,7 +35651,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     await this.assertCanEditWorkOrderConsumos(current, actor);
     const { workOrder, consumo, added } = await this.dataSource.transaction(async (manager) => {
       const workOrder = await this.lockWorkOrderForConsumos(manager, workOrderId);
-      await this.assertWorkOrderConsumoRowsEditable(manager, workOrder);
+      await this.assertWorkOrderConsumoRowsEditable(manager, workOrder, actor);
       await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, manager, 'editar consumos');
       const consumo = await manager.findOne(ConsumoRepuestoEntity, {
         where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
@@ -35646,6 +35662,18 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
 
       const previous = this.toNumeric(consumo.cantidad);
       const added = Number((dto.cantidad - previous).toFixed(6));
+      if (dto.cantidad_anterior !== undefined && dto.cantidad_anterior !== previous) {
+        throw new ConflictException('La cantidad cambió. Actualiza los consumos e inténtalo de nuevo.');
+      }
+      // Bodega entrega por OT, producto y bodega, incluso si hay varias solicitudes.
+      if (this.canAdjustConsumptionByMaterial(actor)) {
+        const { issuedQty } = await this.calculatePlannedAndIssuedMaterialTotals(
+          workOrderId, consumo.producto_id, consumo.bodega_id, manager,
+        );
+        if (issuedQty > 0 && (added <= 0 || dto.observacion !== undefined)) {
+          throw new ConflictException('Este material ya tiene salida. Solo puedes añadir cantidad.');
+        }
+      }
       consumo.cantidad = dto.cantidad;
       consumo.subtotal = Number((dto.cantidad * this.toNumeric(consumo.costo_unitario)).toFixed(4));
       if (dto.observacion !== undefined) consumo.observacion = dto.observacion?.trim() ?? '';
@@ -35681,7 +35709,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     consumoId: string,
     actor?: RequestActorContext | null,
   ) {
-    await this.assertWorkOrderAnnulmentAllowed(actor);
+    if (!this.canAdjustConsumptionByMaterial(actor)) {
+      await this.assertWorkOrderAnnulmentAllowed(actor);
+    }
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -35690,7 +35720,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     try {
       workOrder = await this.lockWorkOrderForConsumos(qr.manager, workOrderId);
       await this.assertCanEditWorkOrderConsumos(workOrder, actor);
-      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder);
+      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder, actor);
+      await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, qr.manager, 'modificar consumos');
       consumo = await qr.manager.findOne(ConsumoRepuestoEntity, {
         where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
       });
@@ -35706,9 +35737,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         qr.manager,
       );
       if (totals.issuedQty > 0) {
-        throw new ConflictException(
-          'El consumo ya tiene salida de material. Solo puedes restar la cantidad que todavía está pendiente.',
-        );
+        throw new ConflictException('Este material ya tiene salida. No se puede eliminar.');
       }
 
       consumo.is_deleted = true;
@@ -35753,7 +35782,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     dto: ReduceConsumoDto,
     actor?: RequestActorContext | null,
   ) {
-    await this.assertWorkOrderAnnulmentAllowed(actor);
+    if (!this.canAdjustConsumptionByMaterial(actor)) {
+      await this.assertWorkOrderAnnulmentAllowed(actor);
+    }
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -35763,7 +35794,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     try {
       workOrder = await this.lockWorkOrderForConsumos(qr.manager, workOrderId);
       await this.assertCanEditWorkOrderConsumos(workOrder, actor);
-      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder);
+      await this.assertWorkOrderConsumoRowsEditable(qr.manager, workOrder, actor);
+      await this.assertWorkOrderNotBlockedByActiveAnnex(workOrder, qr.manager, 'modificar consumos');
       consumo = await qr.manager.findOne(ConsumoRepuestoEntity, {
         where: { id: consumoId, work_order_id: workOrderId, is_deleted: false },
       });
@@ -35779,6 +35811,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         qr.manager,
       );
       const rowQuantity = this.toNumeric(consumo.cantidad, 0);
+      if (totals.issuedQty > 0) {
+        throw new ConflictException('Este material ya tiene salida. Solo puedes añadir cantidad.');
+      }
       const maximumReduction = Math.min(rowQuantity, totals.pendingQty);
       if (reduction <= 0 || reduction - maximumReduction > 0.000001) {
         throw new ConflictException(
