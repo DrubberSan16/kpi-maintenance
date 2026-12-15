@@ -102,6 +102,10 @@ import {
   WorkOrderTareaEntity,
 } from '../entities/kpi-maintenance.entity';
 import { MaterialPriceTimeline } from '../../../common/pricing/material-price-history.util';
+import {
+  canRoleViewMaterialCosts,
+  canViewMaterialCosts,
+} from '../../../common/interceptors/material-cost-visibility.interceptor';
 import { FifoCostEngine } from '../../../common/pricing/fifo-cost.engine';
 import { isSsaEquipment, operatorMaintenanceKindForEquipment } from './operator-work-order-kind';
 import { getPendingTransferStock } from '../../../common/utils/transfer-pending-stock.util';
@@ -6007,32 +6011,9 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     return equipment.equipment_location_label ? `${label} · ${equipment.equipment_location_label}` : label;
   }
 
-  /**
-   * Perfiles que pueden ver importes de materiales.
-   *
-   * El costo de un repuesto es informacion sensible: se restringe a
-   * administracion y gerencia. Se filtra en el servidor y no en la pantalla
-   * porque ocultar una columna en el navegador no evita que el numero haya
-   * viajado hasta el.
-   */
+  // Las notificaciones se siguen autorizando por rol.
   private puedeVerCostos(roleName?: string | null) {
-    const rol = String(roleName || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .trim()
-      .toUpperCase();
-    return [
-      'GERENTE GENERAL',
-      'GERENCIA GENERAL',
-      'ADMINISTRADOR',
-      'ADMINISTRADOR DEL SISTEMA',
-      'ADMIN',
-      'SUPER ADMINISTRADOR',
-      'SUPERADMINISTRADOR',
-      'SUPER_ADMINISTRADOR',
-      'SUPER_ADMIN',
-      'SUPER ADMIN',
-    ].includes(rol);
+    return canRoleViewMaterialCosts(roleName);
   }
 
   /** Campos monetarios que se retiran cuando el perfil no puede verlos. */
@@ -6053,8 +6034,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
    * filas con nombres distintos; una lista fija dejaria fuera cualquier
    * seccion que se agregue despues.
    */
-  omitirCostos<T>(payload: T, roleName?: string | null): T {
-    if (this.puedeVerCostos(roleName)) return payload;
+  omitirCostos<T>(payload: T, actor?: RequestActorContext): T {
+    if (canViewMaterialCosts(actor?.roleName, actor?.userId)) return payload;
     const limpiar = (valor: any): any => {
       if (Array.isArray(valor)) return valor.map(limpiar);
       if (valor && typeof valor === 'object' && !(valor instanceof Date)) {
@@ -27043,7 +27024,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
   async getSystemReports(
     query: SystemReportsQueryDto,
     sucursalId?: string | null,
-    roleName?: string | null,
+    actor?: RequestActorContext,
   ) {
     const dateRange = this.buildSystemReportsDateRange(query);
     const groupBy = this.normalizeSystemReportGroupBy(query?.group_by);
@@ -29037,7 +29018,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       'Reportes del sistema generados',
     );
 
-    return this.omitirCostos(respuestaSistema, roleName);
+    return this.omitirCostos(respuestaSistema, actor);
   }
 
   async getAnalisisAceiteKpi(
