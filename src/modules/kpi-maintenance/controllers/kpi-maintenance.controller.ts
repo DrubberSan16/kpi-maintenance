@@ -1017,7 +1017,7 @@ export class KpiMaintenanceController {
       hasta,
       equipo_id: equipoId,
     });
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Dashboard Administracion')
@@ -1034,7 +1034,7 @@ export class KpiMaintenanceController {
     const respuesta = await this.dashboardAdministracion.getProyeccionVigente({
       equipo_id: equipoId,
     });
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Dashboard Administracion')
@@ -1050,7 +1050,7 @@ export class KpiMaintenanceController {
     const response = await this.dashboardAdministracion.getOilChangeForecast(
       { desde, hasta }, getSucursalScopeId(req),
     );
-    return this.service.omitirCostos(response, getRequestActor(req).roleName);
+    return this.service.omitirCostos(response, getRequestActor(req));
   }
 
   @ApiTags('Dashboard Administracion')
@@ -1072,7 +1072,7 @@ export class KpiMaintenanceController {
       hasta,
       equipo_id: equipoId,
     });
-    return this.service.omitirCostos(response, getRequestActor(req).roleName);
+    return this.service.omitirCostos(response, getRequestActor(req));
   }
 
   @ApiTags('Dashboard Administracion')
@@ -1081,7 +1081,7 @@ export class KpiMaintenanceController {
   async getControlCebadoAceite(@Req() req: any, @Query() query: ControlCebadoAceiteQueryDto) {
     return this.service.omitirCostos(
       await this.dashboardAdministracion.getControlCebadoAceite(query, getSucursalScopeId(req)),
-      getRequestActor(req).roleName,
+      getRequestActor(req),
     );
   }
 
@@ -1139,7 +1139,7 @@ export class KpiMaintenanceController {
       desde,
       hasta,
     });
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Alertas')
@@ -1508,7 +1508,7 @@ export class KpiMaintenanceController {
       query,
       getSucursalScopeId(req),
     );
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Inteligencia Operativa')
@@ -1861,7 +1861,7 @@ export class KpiMaintenanceController {
       query,
       getSucursalScopeId(req),
     );
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Inteligencia Operativa')
@@ -1878,7 +1878,7 @@ export class KpiMaintenanceController {
       query,
       getSucursalScopeId(req),
     );
-    return this.service.omitirCostos(respuesta, getRequestActor(req).roleName);
+    return this.service.omitirCostos(respuesta, getRequestActor(req));
   }
 
   @ApiTags('Work Orders')
@@ -2353,7 +2353,7 @@ export class KpiMaintenanceController {
     @Req() req: any,
   ) {
     const response = await this.service.getInventoryCostReference(productoId, bodegaId);
-    return this.service.omitirCostos(response, getRequestActor(req).roleName);
+    return this.service.omitirCostos(response, getRequestActor(req));
   }
 
   @ApiTags('Work Orders')
