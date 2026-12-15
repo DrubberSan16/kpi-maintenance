@@ -6034,8 +6034,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
    * filas con nombres distintos; una lista fija dejaria fuera cualquier
    * seccion que se agregue despues.
    */
-  omitirCostos<T>(payload: T, actor: { roleName?: string | null; userId?: string | null }): T {
-    if (canViewMaterialCosts(actor.roleName, actor.userId)) return payload;
+  omitirCostos<T>(payload: T, actor?: RequestActorContext): T {
+    if (canViewMaterialCosts(actor?.roleName, actor?.userId)) return payload;
     const limpiar = (valor: any): any => {
       if (Array.isArray(valor)) return valor.map(limpiar);
       if (valor && typeof valor === 'object' && !(valor instanceof Date)) {
@@ -27024,7 +27024,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
   async getSystemReports(
     query: SystemReportsQueryDto,
     sucursalId?: string | null,
-    roleName?: string | null,
+    actor?: RequestActorContext,
   ) {
     const dateRange = this.buildSystemReportsDateRange(query);
     const groupBy = this.normalizeSystemReportGroupBy(query?.group_by);
@@ -29018,7 +29018,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       'Reportes del sistema generados',
     );
 
-    return this.omitirCostos(respuestaSistema, roleName);
+    return this.omitirCostos(respuestaSistema, actor);
   }
 
   async getAnalisisAceiteKpi(

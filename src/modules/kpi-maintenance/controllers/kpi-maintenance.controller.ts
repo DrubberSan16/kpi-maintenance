@@ -1843,7 +1843,7 @@ export class KpiMaintenanceController {
     return this.service.getSystemReports(
       query,
       getSucursalScopeId(req),
-      getRequestActor(req).roleName,
+      getRequestActor(req),
     );
   }
 

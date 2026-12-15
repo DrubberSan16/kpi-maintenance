@@ -75,6 +75,7 @@ describe('Costo automático de materiales de OT', () => {
   it('el costo de referencia se oculta al operador y permanece para administración', async () => {
     const { service } = fixture();
     const result = await service.getInventoryCostReference('product', 'warehouse');
+    expect(service.omitirCostos(result).data).not.toHaveProperty('costo_unitario');
     const actor = { roleName: 'Supervisor', userId: '9156f7a1-9d06-4275-98f5-3a6ad4f87b07' };
     expect(service.omitirCostos(result, actor).data.costo_unitario).toBe(12.5);
     expect(service.omitirCostos(result, { roleName: 'Supervisor' }).data).not.toHaveProperty('costo_unitario');
