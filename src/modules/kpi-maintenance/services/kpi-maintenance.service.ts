@@ -1,3 +1,4 @@
+import { jobsEnabled, whenActive } from '../../../deployment';
 import { ACEITE_ENTREGADO_SQL, addOilDeliveryCosts, splitOilCostPeriods } from './oil-deliveries';
 import { MATERIAL_RESERVATION_HISTORY_SQL } from './material-reservation-history';
 import { withWorkOrderLocation } from './work-order-location';
@@ -4244,6 +4245,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       : this.reservaRepo.save(created);
   }
 
+  private batchEmailsRunning = 0;
+
   async onModuleInit() {
     await this.ensureInventoryOilSchema();
     await this.ensureAnalisisLubricanteOilSchema();
@@ -4256,6 +4259,15 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     await this.ensureEquipoEstadoFuncionamientoSchema();
     await this.ensureEquipoHorometroSchema();
     await this.closeRetiredAlertTypes();
+    await whenActive(
+      () => this.startSchedules(),
+      () => this.recalculationRunning || this.lowStockDigestRunning ||
+        this.reservationEmailBatches.size > 0 || this.consumoEmailBatches.size > 0 ||
+        this.batchEmailsRunning > 0,
+    );
+  }
+
+  private startSchedules() {
     this.scheduleAlertRecalculation();
     this.scheduleDailyLowStockDigest();
     this.triggerDailyLowStockDigestIfDue('startup').catch((e: any) => {
@@ -4374,6 +4386,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
   private scheduleAlertRecalculation() {
     if (this.recalculationInterval) return;
     this.recalculationInterval = setInterval(() => {
+      if (!jobsEnabled()) return;
       this.triggerAlertRecalculation('interval').catch((e: any) => {
         this.logger.error(
           `Error en recálculo automático de alertas: ${e?.message ?? 'desconocido'}`,
@@ -4658,6 +4671,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     }
     const delay = Math.max(1_000, nextRun.getTime() - now.getTime());
     this.lowStockDigestTimeout = setTimeout(() => {
+      if (!jobsEnabled()) return;
       this.triggerDailyLowStockDigestIfDue('scheduler')
         .catch((error: any) => {
           this.logger.error(
@@ -15712,6 +15726,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       const batch = this.reservationEmailBatches.get(key);
       if (!batch) return;
       this.reservationEmailBatches.delete(key);
+      this.batchEmailsRunning++;
       void this.sendInventoryReservationEmails(
         batch.workOrder,
         batch.reservations,
@@ -15720,7 +15735,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `No se pudo notificar la reserva consolidada de la OT ${batch.workOrder.code}: ${error?.message ?? 'desconocido'}`,
         );
-      });
+      }).finally(() => this.batchEmailsRunning--);
     }, 45_000);
     timer.unref?.();
     this.reservationEmailBatches.set(key, {
@@ -16398,6 +16413,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       const batch = this.consumoEmailBatches.get(key);
       if (!batch) return;
       this.consumoEmailBatches.delete(key);
+      this.batchEmailsRunning++;
       void this.sendWorkOrderConsumoEmails(
         batch.workOrder,
         batch.consumos,
@@ -16406,7 +16422,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           `No se pudo notificar los consumos de la OT ${batch.workOrder.code}: ${error?.message ?? 'desconocido'}`,
         );
-      });
+      }).finally(() => this.batchEmailsRunning--);
     }, this.CONSUMO_EMAIL_BATCH_MS);
     timer.unref?.();
     this.consumoEmailBatches.set(key, {
