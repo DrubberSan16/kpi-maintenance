@@ -18246,7 +18246,8 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
     }
 
     throw new BadRequestException(
-      'La orden de trabajo debe estar vinculada a una programacion antes de pasar a En proceso.',
+      { statusCode: 400, code: 'ISSUE_SCHEDULE_REQUIRED',
+        message: 'La orden de trabajo debe estar vinculada a una programacion antes de pasar a En proceso.' },
     );
   }
 
@@ -30780,7 +30781,7 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
       this.hasWorkOrderMaterialIssue(this.dataSource.manager, id),
     ]);
     return this.wrap(
-      { ...enriched, has_material_issue: hasMaterialIssue },
+      { ...enriched, has_material_issue: hasMaterialIssue, issue_confirmed: this.hasWorkOrderIssueConfirmation(row) },
       'Work order obtenida',
     );
   }
@@ -36196,13 +36197,19 @@ export class KpiMaintenanceService implements OnModuleInit, OnModuleDestroy {
           workOrderId: workOrder.id, fallbackValorJson: workOrder.valor_json as Record<string, unknown> | null });
       }
       const movements = await this.findWorkOrderIssueMovements(manager, workOrder.id);
-      if (!movements.length) throw new BadRequestException('Registra la salida de los materiales antes de imprimir el egreso.');
+      if (!movements.length) throw new BadRequestException({
+        statusCode: 400, code: 'ISSUE_MOVEMENT_REQUIRED',
+        message: 'Registra la salida de los materiales antes de imprimir el egreso.',
+      });
       const actualIssues = await manager.count(EntregaMaterialDetEntity, {
         where: { entrega_id: In((await manager.find(EntregaMaterialEntity, {
           where: { work_order_id: workOrder.id, is_deleted: false },
         })).map(row => row.id)), cantidad: MoreThan(0) },
       });
-      if (!actualIssues) throw new BadRequestException('El egreso debe incluir al menos un material con salida registrada.');
+      if (!actualIssues) throw new BadRequestException({
+        statusCode: 400, code: 'ISSUE_QUANTITY_REQUIRED',
+        message: 'El egreso debe incluir al menos un material con salida registrada.',
+      });
       const now = new Date();
       const actorId = this.resolveActorHistoryUserId(actor);
       const actorName = this.firstNonEmptyString(actor?.displayName, actor?.username) || 'Usuario de bodega';

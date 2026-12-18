@@ -27,6 +27,22 @@ function fixture(state = 'PLANNED') {
 }
 
 describe('Flujo automático de OT y egreso', () => {
+  it.each(['ISSUE_MOVEMENT_REQUIRED', 'ISSUE_QUANTITY_REQUIRED', 'ISSUE_SCHEDULE_REQUIRED'])(
+    'devuelve la regla %s sin iniciar la OT', async code => {
+      const { service, manager, wo } = fixture();
+      if (code === 'ISSUE_MOVEMENT_REQUIRED') service.findWorkOrderIssueMovements.mockResolvedValue([]);
+      if (code === 'ISSUE_QUANTITY_REQUIRED') manager.count.mockResolvedValue(0);
+      if (code === 'ISSUE_SCHEDULE_REQUIRED') {
+        wo.maintenance_kind = 'PREVENTIVO';
+        service.resolveProgramacionReferenceForWorkOrder.mockResolvedValue(null);
+      }
+      await expect(service.confirmWorkOrderIssue('wo', actor)).rejects.toMatchObject({
+        status: 400, response: { code },
+      });
+      expect(wo.status_workflow).toBe('PLANNED');
+      expect(manager.save).not.toHaveBeenCalled();
+    },
+  );
   it('crea planificada e impide iniciar por una edición de estado', () => {
     const { service, wo } = fixture();
     expect(service.resolveManualWorkOrderStatus(null, 'IN_PROGRESS')).toBe('PLANNED');
